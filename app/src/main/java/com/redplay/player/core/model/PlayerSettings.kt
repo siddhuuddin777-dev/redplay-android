@@ -13,7 +13,8 @@ data class PlayerSettings(
     val showEnhanceButton: Boolean = true,
     val defaultOrientation: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
     val useGridForFolders: Boolean = false,
-    val biometricEnabled: Boolean = false,
+    val vaultEnabled: Boolean = true,
+    val biometricEnabled: Boolean = true,
     val hideVaultFromRecents: Boolean = true,
     val subtitleAppearance: SubtitleAppearance = SubtitleAppearance(),
 )

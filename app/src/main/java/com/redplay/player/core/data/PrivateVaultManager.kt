@@ -24,9 +24,20 @@ import java.io.FileOutputStream
  * - Allows restoring vaulted videos back to Movies/RedPlay at any time.
  */
 class PrivateVaultManager(private val context: Context) {
-    private val vaultDir = File(context.filesDir, "private_vault").apply { mkdirs() }
+    private val vaultDir = File(context.filesDir, "private_vault").apply {
+        mkdirs()
+        ensureNoMedia(this)
+    }
     private val indexFile = File(vaultDir, "index.json")
     private val pinPrefs = context.getSharedPreferences("redplay_vault", Context.MODE_PRIVATE)
+
+    private fun ensureNoMedia(dir: File = vaultDir) {
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val noMedia = File(dir, ".nomedia")
+            if (!noMedia.exists()) noMedia.createNewFile()
+        }
+    }
 
     fun hasPin(): Boolean = !pinPrefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
 
@@ -42,7 +53,20 @@ class PrivateVaultManager(private val context: Context) {
         pinPrefs.edit().remove(KEY_PIN_HASH).apply()
     }
 
+    /** Returns source URIs of videos moved to the vault so they stay hidden from public lists & search. */
+    suspend fun getHiddenSourceUris(): Set<String> = withContext(Dispatchers.IO) {
+        val entries = readIndexArray()
+        buildSet {
+            for (i in 0 until entries.length()) {
+                val obj = entries.optJSONObject(i) ?: continue
+                val src = obj.optString("sourceUri")
+                if (src.isNotBlank()) add(src)
+            }
+        }
+    }
+
     suspend fun listVaultVideos(): List<VideoItem> = withContext(Dispatchers.IO) {
+        ensureNoMedia()
         if (!indexFile.exists()) return@withContext emptyList()
         runCatching {
             val array = JSONArray(indexFile.readText(Charsets.UTF_8))
@@ -77,12 +101,20 @@ class PrivateVaultManager(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    data class ImportResult(
+        val vaultedItem: VideoItem,
+        val originalSourceUri: Uri,
+        val originalDeleted: Boolean,
+    )
+
     /**
-     * Copies a MediaStore video into private internal storage and removes the public entry
-     * (only when the caller has already confirmed permission/deletion or direct delete succeeds).
+     * Copies a MediaStore video into private internal storage (`filesDir/private_vault/` with `.nomedia`),
+     * records its `sourceUri` so it stays excluded from public Folders/Recents/Search immediately,
+     * and reports whether the public MediaStore copy still needs `createDeleteRequest`.
      */
-    suspend fun importVideo(item: VideoItem): Result<VideoItem> = withContext(Dispatchers.IO) {
+    suspend fun importVideo(item: VideoItem): Result<ImportResult> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureNoMedia()
             val sourceUri = Uri.parse(item.contentUri)
             val ext = item.fileName.substringAfterLast('.', "mp4")
             val storedName = "v_${System.currentTimeMillis()}_${item.fileName.hashCode().toUInt()}.$ext"
@@ -112,12 +144,13 @@ class PrivateVaultManager(private val context: Context) {
                 }
             }
 
-            // Record index entry
+            // Record index entry including original sourceUri for immediate hiding
             val entries = readIndexArray()
             entries.put(
                 JSONObject().apply {
                     put("vaultFile", storedName)
                     put("origName", item.fileName)
+                    put("sourceUri", item.contentUri)
                     put("mime", item.mimeType)
                     put("durationMs", duration)
                     put("width", width)
@@ -127,10 +160,12 @@ class PrivateVaultManager(private val context: Context) {
             )
             indexFile.writeText(entries.toString(), Charsets.UTF_8)
 
-            // Best-effort remove original if app owns it (API 30+ may require createDeleteRequest from UI)
-            runCatching { context.contentResolver.delete(sourceUri, null, null) }
+            // Best-effort direct delete for app-owned files; Android 11+ may require MediaStore.createDeleteRequest
+            val deleted = runCatching {
+                context.contentResolver.delete(sourceUri, null, null) > 0
+            }.getOrDefault(false)
 
-            item.copy(
+            val vaulted = item.copy(
                 id = Uri.fromFile(dest).toString(),
                 contentUri = Uri.fromFile(dest).toString(),
                 folderName = "Private Vault",
@@ -141,6 +176,11 @@ class PrivateVaultManager(private val context: Context) {
                 width = width,
                 height = height,
                 isVaulted = true,
+            )
+            ImportResult(
+                vaultedItem = vaulted,
+                originalSourceUri = sourceUri,
+                originalDeleted = deleted,
             )
         }
     }

@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +30,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.redplay.player.core.model.OrientationMode
 import com.redplay.player.core.model.VideoItem
+import com.redplay.player.core.util.VaultAuthGate
+import com.redplay.player.core.util.VaultLockEvent
 import com.redplay.player.playback.PlaybackService
 import com.redplay.player.ui.player.PlayerScreen
 import com.redplay.player.ui.theme.RedPlayTheme
@@ -39,8 +42,9 @@ import kotlinx.coroutines.launch
  * Dedicated edge-to-edge video player Activity supporting:
  * - Landscape-first classic MX Player layout on Nothing Phone (4a) 120Hz AMOLED.
  * - Direct ACTION_VIEW intents from File Manager, Telegram, WhatsApp, Downloads, and web URLs.
- * - Native Android Picture-in-Picture with Play/Pause RemoteAction.
- * - Seamless transition to PlaybackService background audio playback.
+ * - Native Android Picture-in-Picture with Play/Pause RemoteAction (disabled for private vault videos).
+ * - Seamless transition to PlaybackService background audio playback (disabled for private vault videos).
+ * - Strict FLAG_SECURE + immediate stop/finish on background or screen-off for private vault videos.
  */
 class PlayerActivity : ComponentActivity() {
 
@@ -53,6 +57,17 @@ class PlayerActivity : ComponentActivity() {
             if (intent.action == ACTION_PIP_TOGGLE_PLAY) {
                 (application as RedPlayApp).redPlayEngine.togglePlayPause()
                 updatePipParams()
+            }
+        }
+    }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF &&
+                isVaultedPlayback &&
+                VaultAuthGate.shouldLockOnEvent(VaultLockEvent.SCREEN_OFF)
+            ) {
+                lockAndClosePrivatePlayback()
             }
         }
     }
@@ -73,6 +88,12 @@ class PlayerActivity : ComponentActivity() {
             this,
             pipReceiver,
             IntentFilter(ACTION_PIP_TOGGLE_PLAY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
@@ -114,7 +135,13 @@ class PlayerActivity : ComponentActivity() {
                         if (b in 0f..1f) b else 0.5f
                     },
                     onToggleBackgroundService = { enabled ->
-                        if (enabled) {
+                        if (isVaultedPlayback && enabled) {
+                            Toast.makeText(
+                                this,
+                                "Background play is disabled for private videos",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else if (enabled) {
                             startPlaybackService()
                         } else {
                             stopService(Intent(this, PlaybackService::class.java))
@@ -138,15 +165,20 @@ class PlayerActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         intent ?: return
         val app = application as RedPlayApp
-        isVaultedPlayback = intent.getBooleanExtra(EXTRA_VAULTED, false)
+        val queueUris = intent.getStringArrayListExtra(EXTRA_QUEUE_URIS)
+        val dataUri: Uri? = intent.data
+        isVaultedPlayback = intent.getBooleanExtra(EXTRA_VAULTED, false) ||
+            queueUris.orEmpty().any { VaultAuthGate.isPrivateVaultUri(it) } ||
+            VaultAuthGate.isPrivateVaultUri(dataUri?.toString())
+
         if (isVaultedPlayback) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            stopService(Intent(this, PlaybackService::class.java))
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
 
         // Case 1: Launched from Library / Folder with full playlist
-        val queueUris = intent.getStringArrayListExtra(EXTRA_QUEUE_URIS)
         val queueTitles = intent.getStringArrayListExtra(EXTRA_QUEUE_TITLES)
         if (!queueUris.isNullOrEmpty()) {
             val startIndex = intent.getIntExtra(EXTRA_START_INDEX, 0)
@@ -175,7 +207,6 @@ class PlayerActivity : ComponentActivity() {
         }
 
         // Case 2: External ACTION_VIEW intent or single URL stream
-        val dataUri: Uri? = intent.data
         if (dataUri != null) {
             val title = intent.getStringExtra(EXTRA_TITLE)
                 ?: resolveDisplayName(dataUri)
@@ -222,6 +253,9 @@ class PlayerActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        if (isVaultedPlayback) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -271,12 +305,17 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun updatePipParams() {
+        if (isVaultedPlayback) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { setPictureInPictureParams(buildPipParams()) }
         }
     }
 
     private fun enterPip() {
+        if (isVaultedPlayback) {
+            Toast.makeText(this, "PiP is disabled for private videos", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { enterPictureInPictureMode(buildPipParams()) }
         }
@@ -291,12 +330,22 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun startPlaybackService() {
+        if (isVaultedPlayback) return
         val intent = Intent(this, PlaybackService::class.java)
         ContextCompat.startForegroundService(this, intent)
     }
 
+    private fun lockAndClosePrivatePlayback() {
+        val app = application as RedPlayApp
+        app.redPlayEngine.persistCurrentState()
+        app.redPlayEngine.pause()
+        stopService(Intent(this, PlaybackService::class.java))
+        if (!isFinishing) finish()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (isVaultedPlayback) return
         val app = application as RedPlayApp
         if (app.redPlayEngine.isPlaying.value && !app.redPlayEngine.backgroundPlayEnabled.value) {
             enterPip()
@@ -307,6 +356,12 @@ class PlayerActivity : ComponentActivity() {
         super.onStop()
         val app = application as RedPlayApp
         app.redPlayEngine.persistCurrentState()
+        if (isVaultedPlayback && !isChangingConfigurations && VaultAuthGate.shouldLockOnEvent(VaultLockEvent.ON_STOP)) {
+            app.redPlayEngine.pause()
+            stopService(Intent(this, PlaybackService::class.java))
+            if (!isFinishing) finish()
+            return
+        }
         if (!isInPictureInPictureMode && !app.redPlayEngine.backgroundPlayEnabled.value && !isChangingConfigurations) {
             app.redPlayEngine.pause()
         }
@@ -314,8 +369,9 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(pipReceiver) }
+        runCatching { unregisterReceiver(screenOffReceiver) }
         val app = application as RedPlayApp
-        if (!isChangingConfigurations && !app.redPlayEngine.backgroundPlayEnabled.value) {
+        if (!isChangingConfigurations && (isVaultedPlayback || !app.redPlayEngine.backgroundPlayEnabled.value)) {
             app.redPlayEngine.persistCurrentState()
             app.redPlayEngine.pause()
         }

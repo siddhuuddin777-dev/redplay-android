@@ -32,6 +32,7 @@ class SettingsRepository(private val context: Context) {
         val SHOW_ENHANCE_BUTTON = booleanPreferencesKey("show_enhance_button")
         val DEFAULT_ORIENTATION = stringPreferencesKey("default_orientation")
         val USE_GRID_FOLDERS = booleanPreferencesKey("use_grid_folders")
+        val VAULT_ENABLED = booleanPreferencesKey("vault_enabled")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val HIDE_VAULT_RECENTS = booleanPreferencesKey("hide_vault_recents")
         val SUB_SCALE = floatPreferencesKey("sub_scale")
@@ -61,7 +62,8 @@ class SettingsRepository(private val context: Context) {
                 ?.let { runCatching { OrientationMode.valueOf(it) }.getOrNull() }
                 ?: OrientationMode.SENSOR_LANDSCAPE,
             useGridForFolders = prefs[Keys.USE_GRID_FOLDERS] ?: false,
-            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            vaultEnabled = prefs[Keys.VAULT_ENABLED] ?: true,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
             hideVaultFromRecents = prefs[Keys.HIDE_VAULT_RECENTS] ?: true,
             subtitleAppearance = SubtitleAppearance(
                 textScale = prefs[Keys.SUB_SCALE] ?: 1.0f,
@@ -94,7 +96,8 @@ class SettingsRepository(private val context: Context) {
                     ?.let { runCatching { OrientationMode.valueOf(it) }.getOrNull() }
                     ?: OrientationMode.SENSOR_LANDSCAPE,
                 useGridForFolders = prefs[Keys.USE_GRID_FOLDERS] ?: false,
-                biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+                vaultEnabled = prefs[Keys.VAULT_ENABLED] ?: true,
+                biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
                 hideVaultFromRecents = prefs[Keys.HIDE_VAULT_RECENTS] ?: true,
                 subtitleAppearance = SubtitleAppearance(
                     textScale = prefs[Keys.SUB_SCALE] ?: 1.0f,
@@ -117,6 +120,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SHOW_ENHANCE_BUTTON] = next.showEnhanceButton
             prefs[Keys.DEFAULT_ORIENTATION] = next.defaultOrientation.name
             prefs[Keys.USE_GRID_FOLDERS] = next.useGridForFolders
+            prefs[Keys.VAULT_ENABLED] = next.vaultEnabled
             prefs[Keys.BIOMETRIC_ENABLED] = next.biometricEnabled
             prefs[Keys.HIDE_VAULT_RECENTS] = next.hideVaultFromRecents
             prefs[Keys.SUB_SCALE] = next.subtitleAppearance.textScale

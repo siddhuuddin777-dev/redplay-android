@@ -350,7 +350,7 @@ class RedPlayEngine(
             _hasPrevious.value = player.hasPreviousMediaItem()
             _hasNext.value = player.hasNextMediaItem()
             pendingAudioRestoreUri = uriStr
-            if (uriStr.isNotEmpty()) {
+            if (uriStr.isNotEmpty() && !com.redplay.player.core.util.VaultAuthGate.isPrivateVaultUri(uriStr)) {
                 scope.launch { stateStore.setLastPlayedUri(uriStr) }
             }
         }
@@ -454,7 +454,10 @@ class RedPlayEngine(
             }
 
             // Record as most recently played immediately for red highlight in library & folders
-            stateStore.updateState(startVideo.contentUri, markAsLastPlayed = true) {
+            stateStore.updateState(
+                startVideo.contentUri,
+                markAsLastPlayed = !com.redplay.player.core.util.VaultAuthGate.isPrivateVaultUri(startVideo.contentUri),
+            ) {
                 it.copy(lastPlayedAtMs = System.currentTimeMillis())
             }
 
@@ -976,7 +979,10 @@ class RedPlayEngine(
         if (pos == 0L && pendingResumePosMs > 2_000L && player.playbackState != Player.STATE_ENDED) return
         val done = dur > 0L && pos >= (dur * 0.96).toLong()
         scope.launch {
-            stateStore.updateState(key, markAsLastPlayed = true) {
+            stateStore.updateState(
+                key,
+                markAsLastPlayed = !com.redplay.player.core.util.VaultAuthGate.isPrivateVaultUri(key),
+            ) {
                 it.copy(
                     positionMs = if (done) 0L else pos,
                     durationMs = if (dur > 0L) dur else it.durationMs,

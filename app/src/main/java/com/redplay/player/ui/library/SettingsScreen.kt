@@ -50,7 +50,11 @@ fun SettingsScreen(
     ytDlpStatus: String?,
     onUpdateYtDlp: () -> Unit,
     onUpdateSettings: ((PlayerSettings) -> PlayerSettings) -> Unit,
-    onRemoveVaultPin: () -> Unit,
+    onToggleVaultEnabled: (Boolean) -> Unit,
+    onToggleBiometric: (Boolean) -> Unit,
+    onToggleHideFromRecents: (Boolean) -> Unit,
+    onChangeVaultPin: () -> Unit,
+    onResetVaultPin: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(
@@ -176,31 +180,74 @@ fun SettingsScreen(
 
             SectionDivider()
             SettingsCategory("Privacy Folder")
+            Text(
+                text = "Biometric-first lock (BIOMETRIC_STRONG). Any change below requires fingerprint verification first.",
+                color = RedPlayColors.TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
 
             SettingToggle(
-                title = "Unlock with biometrics",
-                subtitle = "Use fingerprint / face prompt to open private videos",
-                checked = settings.biometricEnabled,
-                onChange = { v -> onUpdateSettings { it.copy(biometricEnabled = v) } },
+                title = "Enable Private Folder",
+                subtitle = "Disabling or hiding Private Folder requires fingerprint verification",
+                checked = settings.vaultEnabled,
+                onChange = onToggleVaultEnabled,
             )
             SettingToggle(
-                title = "Hide from recent apps screenshot",
-                subtitle = "Applies FLAG_SECURE inside the Privacy Folder",
-                checked = settings.hideVaultFromRecents,
-                onChange = { v -> onUpdateSettings { it.copy(hideVaultFromRecents = v) } },
+                title = "Fingerprint lock (BIOMETRIC_STRONG)",
+                subtitle = "Strict Class 3 fingerprint required to open or manage private videos",
+                checked = settings.biometricEnabled,
+                onChange = onToggleBiometric,
             )
+            SettingToggle(
+                title = "Block Recents preview across app",
+                subtitle = "FLAG_SECURE is always on inside Private Folder & private playback; enable to protect Library too",
+                checked = settings.hideVaultFromRecents,
+                onChange = onToggleHideFromRecents,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onChangeVaultPin)
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = if (hasVaultPin) "Change Privacy PIN" else "Set Backup PIN",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Requires fingerprint verification before opening PIN setup",
+                        color = RedPlayColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
             if (hasVaultPin) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onRemoveVaultPin)
+                        .clickable(onClick = onResetVaultPin)
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column {
-                        Text("Reset Privacy PIN", color = RedPlayColors.AccentRed, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("Clears the current PIN so you can set a new one", color = RedPlayColors.TextSecondary, fontSize = 12.sp)
+                        Text(
+                            text = "Reset Privacy PIN",
+                            color = RedPlayColors.AccentRed,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Verified via fingerprint before clearing the saved PIN",
+                            color = RedPlayColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }
