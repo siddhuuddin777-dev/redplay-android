@@ -7,6 +7,7 @@ import com.redplay.player.core.data.MediaLibraryScanner
 import com.redplay.player.core.data.PrivateVaultManager
 import com.redplay.player.core.data.SettingsRepository
 import com.redplay.player.core.data.VideoStateStore
+import com.redplay.player.downloader.YoutubeDlManager
 import com.redplay.player.playback.RedPlayEngine
 
 class RedPlayApp : Application() {
@@ -20,6 +21,8 @@ class RedPlayApp : Application() {
         private set
     lateinit var redPlayEngine: RedPlayEngine
         private set
+    lateinit var youtubeDlManager: YoutubeDlManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -28,6 +31,7 @@ class RedPlayApp : Application() {
         mediaScanner = MediaLibraryScanner(this)
         vaultManager = PrivateVaultManager(this)
         redPlayEngine = RedPlayEngine(this, settingsRepository, videoStateStore)
+        youtubeDlManager = YoutubeDlManager(this)
         createNotificationChannel()
     }
 

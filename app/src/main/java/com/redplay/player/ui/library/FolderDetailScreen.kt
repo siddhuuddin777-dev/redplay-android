@@ -49,6 +49,7 @@ private enum class VideoSortMode(val label: String) {
 fun FolderDetailScreen(
     folder: VideoFolder,
     videoStates: Map<String, VideoPlaybackState>,
+    lastPlayedUri: String?,
     onBack: () -> Unit,
     onPlayVideo: (List<VideoItem>, Int) -> Unit,
     onMoveToVault: (VideoItem) -> Unit,
@@ -132,6 +133,7 @@ fun FolderDetailScreen(
                 VideoRowItem(
                     video = video,
                     progressFraction = progress,
+                    isLastPlayed = video.contentUri == lastPlayedUri,
                     onClick = { onPlayVideo(sortedVideos, idx) },
                     trailing = {
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {

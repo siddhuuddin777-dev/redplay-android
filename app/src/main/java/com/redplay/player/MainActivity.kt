@@ -56,6 +56,8 @@ class MainActivity : FragmentActivity() {
                 val navController = rememberNavController()
                 val settings by app.settingsRepository.settingsFlow.collectAsState(initial = PlayerSettings())
                 val videoStates by app.videoStateStore.states.collectAsState()
+                val lastPlayedUri by app.videoStateStore.lastPlayedUri.collectAsState()
+                val downloadRefreshTick by app.youtubeDlManager.libraryRefreshEvent.collectAsState()
 
                 var hasPermission by remember { mutableStateOf(checkVideoPermission()) }
                 var isScanning by remember { mutableStateOf(false) }
@@ -64,6 +66,9 @@ class MainActivity : FragmentActivity() {
                 var vaultVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
                 var hasPin by remember { mutableStateOf(app.vaultManager.hasPin()) }
                 var pendingVaultRefresh by remember { mutableStateOf(0) }
+                var ytDlpVersion by remember { mutableStateOf(app.youtubeDlManager.getInstalledVersion()) }
+                var isUpdatingYtDlp by remember { mutableStateOf(false) }
+                var ytDlpStatus by remember { mutableStateOf<String?>(null) }
 
                 fun rescan() {
                     if (!hasPermission) return
@@ -133,6 +138,12 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                LaunchedEffect(downloadRefreshTick) {
+                    if (downloadRefreshTick > 0 && hasPermission) {
+                        rescan()
+                    }
+                }
+
                 LaunchedEffect(pendingVaultRefresh) {
                     if (pendingVaultRefresh > 0) {
                         vaultVideos = app.vaultManager.listVaultVideos()
@@ -157,6 +168,8 @@ class MainActivity : FragmentActivity() {
                             folders = folders,
                             recentVideos = recentVideos,
                             videoStates = videoStates,
+                            lastPlayedUri = lastPlayedUri,
+                            youtubeDlManager = app.youtubeDlManager,
                             hasStoragePermission = hasPermission,
                             isScanning = isScanning,
                             useGridForFolders = settings.useGridForFolders,
@@ -175,8 +188,8 @@ class MainActivity : FragmentActivity() {
                             onPlayVideo = { queue, index ->
                                 startActivity(PlayerActivity.createIntent(this@MainActivity, queue, index))
                             },
-                            onPlayNetworkUrl = { url ->
-                                startActivity(PlayerActivity.createStreamIntent(this@MainActivity, url))
+                            onPlayNetworkUrl = { url, title ->
+                                startActivity(PlayerActivity.createStreamIntent(this@MainActivity, url, title))
                             },
                             onOpenVault = {
                                 pendingVaultRefresh++
@@ -194,6 +207,7 @@ class MainActivity : FragmentActivity() {
                             FolderDetailScreen(
                                 folder = folder,
                                 videoStates = videoStates,
+                                lastPlayedUri = lastPlayedUri,
                                 onBack = { navController.popBackStack() },
                                 onPlayVideo = { queue, index ->
                                     startActivity(PlayerActivity.createIntent(this@MainActivity, queue, index))
@@ -278,6 +292,24 @@ class MainActivity : FragmentActivity() {
                         SettingsScreen(
                             settings = settings,
                             hasVaultPin = hasPin,
+                            ytDlpVersion = ytDlpVersion,
+                            isUpdatingYtDlp = isUpdatingYtDlp,
+                            ytDlpStatus = ytDlpStatus,
+                            onUpdateYtDlp = {
+                                isUpdatingYtDlp = true
+                                ytDlpStatus = "Checking for latest yt-dlp…"
+                                scope.launch {
+                                    app.youtubeDlManager.updateYtDlp()
+                                        .onSuccess { msg ->
+                                            ytDlpVersion = app.youtubeDlManager.getInstalledVersion()
+                                            ytDlpStatus = msg
+                                        }
+                                        .onFailure { err ->
+                                            ytDlpStatus = "Update failed: ${err.message?.take(100)}"
+                                        }
+                                    isUpdatingYtDlp = false
+                                }
+                            },
                             onUpdateSettings = { transform ->
                                 scope.launch { app.settingsRepository.update(transform) }
                             },

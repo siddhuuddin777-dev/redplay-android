@@ -15,6 +15,15 @@
     public static ** valueOf(java.lang.String);
 }
 
+# Preserve youtubedl-android (yt-dlp + ffmpeg) and Jackson VideoInfo/VideoFormat reflection
+-keep class com.yausername.** { *; }
+-keepclassmembers class com.yausername.** { *; }
+-dontwarn com.yausername.**
+-keep class com.fasterxml.jackson.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.**
+
 # Strip debug logs in release
 -assumenosideeffects class android.util.Log {
     public static int d(...);

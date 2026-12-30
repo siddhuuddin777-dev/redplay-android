@@ -88,13 +88,15 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // Required by youtubedl-android so bundled Python/yt-dlp/FFmpeg payloads extract cleanly to nativeLibraryDir
+            useLegacyPackaging = true
         }
         resources {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
+                "META-INF/DEPENDENCIES",
             )
         }
     }
@@ -130,6 +132,8 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
     implementation(libs.nextlib.media3ext)
+    implementation(libs.youtubedl.library)
+    implementation(libs.youtubedl.ffmpeg)
 
     testImplementation(libs.junit)
 }

@@ -25,6 +25,9 @@ class VideoStateStore(context: Context) {
     private val _states = MutableStateFlow<Map<String, VideoPlaybackState>>(emptyMap())
     val states: StateFlow<Map<String, VideoPlaybackState>> = _states.asStateFlow()
 
+    private val _lastPlayedUri = MutableStateFlow<String?>(null)
+    val lastPlayedUri: StateFlow<String?> = _lastPlayedUri.asStateFlow()
+
     @Volatile
     private var loaded = false
 
@@ -32,15 +35,26 @@ class VideoStateStore(context: Context) {
         if (loaded) return
         mutex.withLock {
             if (loaded) return
-            val map = withContext(Dispatchers.IO) { readFromDisk() }
+            val (map, lastUri) = withContext(Dispatchers.IO) { readFromDisk() }
             _states.value = map
+            _lastPlayedUri.value = lastUri
             loaded = true
         }
     }
 
     fun getState(key: String): VideoPlaybackState? = _states.value[key]
 
-    suspend fun updateState(key: String, transform: (VideoPlaybackState) -> VideoPlaybackState) {
+    suspend fun setLastPlayedUri(uri: String) {
+        ensureLoaded()
+        mutex.withLock {
+            if (_lastPlayedUri.value == uri) return
+            _lastPlayedUri.value = uri
+            val snapshot = _states.value
+            withContext(Dispatchers.IO) { writeToDisk(snapshot, uri) }
+        }
+    }
+
+    suspend fun updateState(key: String, markAsLastPlayed: Boolean = false, transform: (VideoPlaybackState) -> VideoPlaybackState) {
         ensureLoaded()
         mutex.withLock {
             val current = _states.value[key] ?: VideoPlaybackState()
@@ -54,18 +68,22 @@ class VideoStateStore(context: Context) {
                 }
             }
             _states.value = newMap
-            withContext(Dispatchers.IO) { writeToDisk(newMap) }
+            val lastUri = if (markAsLastPlayed) key else _lastPlayedUri.value
+            if (markAsLastPlayed) _lastPlayedUri.value = key
+            withContext(Dispatchers.IO) { writeToDisk(newMap, lastUri) }
         }
     }
 
-    private fun readFromDisk(): Map<String, VideoPlaybackState> {
-        if (!file.exists()) return emptyMap()
+    private fun readFromDisk(): Pair<Map<String, VideoPlaybackState>, String?> {
+        if (!file.exists()) return emptyMap<String, VideoPlaybackState>() to null
         return runCatching {
             val root = JSONObject(file.readText(Charsets.UTF_8))
+            val lastUri = root.optString(KEY_LAST_PLAYED_URI).takeIf { it.isNotEmpty() }
             val result = mutableMapOf<String, VideoPlaybackState>()
             val keys = root.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
+                if (key == KEY_LAST_PLAYED_URI) continue
                 val obj = root.optJSONObject(key) ?: continue
                 result[key] = VideoPlaybackState(
                     positionMs = obj.optLong("pos", 0L),
@@ -84,13 +102,14 @@ class VideoStateStore(context: Context) {
                     completed = obj.optBoolean("done", false),
                 )
             }
-            result
-        }.getOrDefault(emptyMap())
+            result to lastUri
+        }.getOrDefault(emptyMap<String, VideoPlaybackState>() to null)
     }
 
-    private fun writeToDisk(map: Map<String, VideoPlaybackState>) {
+    private fun writeToDisk(map: Map<String, VideoPlaybackState>, lastUri: String?) {
         runCatching {
             val root = JSONObject()
+            if (!lastUri.isNullOrEmpty()) root.put(KEY_LAST_PLAYED_URI, lastUri)
             for ((key, state) in map) {
                 val obj = JSONObject().apply {
                     put("pos", state.positionMs)
@@ -114,5 +133,9 @@ class VideoStateStore(context: Context) {
                 tempFile.delete()
             }
         }
+    }
+
+    companion object {
+        private const val KEY_LAST_PLAYED_URI = "__last_played_uri__"
     }
 }

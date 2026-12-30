@@ -110,9 +110,9 @@ jobs:
             Clean, lightweight, ad-free local & network video player inspired by the classic MX Player landscape layout, styled in pure `#000000` AMOLED with crisp `#FF2A3C` Red accents.
 
             - **Target ABI:** `arm64-v8a` (optimized for Snapdragon 7s Gen 4, 120Hz AMOLED, Android 17)
-            - **Codec Engine:** Media3 ExoPlayer 1.11.1 + NextLib FFmpeg (`HW+` / `HW` / `SW` with automatic SW fallback)
-            - **Audio:** `AC3`, `EAC3`, `DTS`, `TrueHD`, `FLAC`, `Opus`, `Vorbis`, `AAC`, `MP3` + `LoudnessEnhancer` up to 200% boost + 5-band EQ
-            - **Video:** `HEVC/H.265`, `AV1 (dav1d)`, `VP9`, `H.264`, `MKV`, `MP4`, `AVI`, `MOV`, `WEBM`, `HLS/M3U8`
+            - **Ultimate Downloader:** Built-in `youtubedl-android 0.18.1` (`yt-dlp` + `FFmpeg`) supporting 1000+ sites, direct `.mp4`/`.mkv`/`.m3u8` links, format/quality picker (4K → 360p, MP3/M4A/Opus), Stream Only, background notification with speed/ETA, saves directly to `Movies/RedPlay` or `Music/RedPlay`, updatable from Settings
+            - **Codec Engine:** Media3 ExoPlayer 1.11.1 + NextLib FFmpeg (`HW+` / `HW` / `SW` with automatic SW fallback & zero-reset resume)
+            - **UI Highlights:** Pure `#000000` AMOLED + `#FF2A3C` Red accent, true immersive fullscreen (hidden status/nav bars + cutout padding), last-played video highlighted in red with `RESUME`/`LAST` badge
             - **Subtitles:** Embedded & external `.srt`, `.ass/.ssa` (`libass`), `.vtt`, `.sub`, `PGS`, `VobSub`, `DVB` + sync offset & styling
             - **Signing:** ${{ env.SIGNING_MODE }} (persistent cert for seamless in-place updates)
           files: ${{ steps.apk.outputs.path }}

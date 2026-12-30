@@ -45,6 +45,10 @@ import com.redplay.player.ui.theme.RedPlayColors
 fun SettingsScreen(
     settings: PlayerSettings,
     hasVaultPin: Boolean,
+    ytDlpVersion: String,
+    isUpdatingYtDlp: Boolean,
+    ytDlpStatus: String?,
+    onUpdateYtDlp: () -> Unit,
     onUpdateSettings: ((PlayerSettings) -> PlayerSettings) -> Unit,
     onRemoveVaultPin: () -> Unit,
     onBack: () -> Unit,
@@ -202,13 +206,54 @@ fun SettingsScreen(
             }
 
             SectionDivider()
+            SettingsCategory("Downloader Engine (yt-dlp)")
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = !isUpdatingYtDlp, onClick = onUpdateYtDlp)
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Update yt-dlp extractors",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = ytDlpStatus ?: "Current version: $ytDlpVersion • Keeps 1000+ site extractors up to date",
+                        color = RedPlayColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isUpdatingYtDlp) RedPlayColors.SurfaceElevated else RedPlayColors.AccentRed)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = if (isUpdatingYtDlp) "Updating…" else "Update",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            SectionDivider()
             SettingsCategory("About")
 
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("RedPlay v${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Engine: Media3 ExoPlayer 1.11.1 + NextLib FFmpeg (AC3, EAC3, DTS, TrueHD, FLAC, Opus, HEVC, AV1, VP9, H.264, ASS/SSA via libass).\nPure AMOLED • Zero ads • Zero tracking.",
+                    text = "Engine: Media3 ExoPlayer 1.11.1 + NextLib FFmpeg + youtubedl-android 0.18.1 (yt-dlp + FFmpeg).\nPure AMOLED • Zero ads • Zero tracking.",
                     color = RedPlayColors.TextSecondary,
                     fontSize = 12.sp,
                 )

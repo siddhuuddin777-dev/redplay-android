@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.automirrored.rounded.ViewList
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,15 +56,17 @@ import com.redplay.player.core.model.VideoFolder
 import com.redplay.player.core.model.VideoItem
 import com.redplay.player.core.model.VideoPlaybackState
 import com.redplay.player.core.util.Formatters
-import com.redplay.player.ui.player.FrostedSheetDialog
+import com.redplay.player.downloader.YoutubeDlManager
 import com.redplay.player.ui.theme.RedPlayColors
 
-/** Pure #000000 AMOLED Library home with Recent strip, Folders list/grid, search, network URL, vault, and settings. */
+/** Pure #000000 AMOLED Library home with Recent strip, Folders list/grid, search, Ultimate Downloader, vault, and settings. */
 @Composable
 fun LibraryScreen(
     folders: List<VideoFolder>,
     recentVideos: List<VideoItem>,
     videoStates: Map<String, VideoPlaybackState>,
+    lastPlayedUri: String?,
+    youtubeDlManager: YoutubeDlManager,
     hasStoragePermission: Boolean,
     isScanning: Boolean,
     useGridForFolders: Boolean,
@@ -74,13 +75,13 @@ fun LibraryScreen(
     onToggleGrid: () -> Unit,
     onOpenFolder: (VideoFolder) -> Unit,
     onPlayVideo: (List<VideoItem>, Int) -> Unit,
-    onPlayNetworkUrl: (String) -> Unit,
+    onPlayNetworkUrl: (String, String) -> Unit,
     onOpenVault: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var showStreamDialog by remember { mutableStateOf(false) }
+    var showDownloaderDialog by remember { mutableStateOf(false) }
 
     val filteredFolders = remember(folders, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -151,8 +152,12 @@ fun LibraryScreen(
                     )
                 }
 
-                IconButton(onClick = { showStreamDialog = true }) {
-                    Icon(Icons.Rounded.Wifi, contentDescription = "Open stream URL", tint = Color.White)
+                IconButton(onClick = { showDownloaderDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Ultimate Downloader",
+                        tint = Color.White,
+                    )
                 }
                 IconButton(onClick = { searchOpen = true }) {
                     Icon(Icons.Rounded.Search, contentDescription = "Search", tint = Color.White)
@@ -230,6 +235,7 @@ fun LibraryScreen(
                         VideoRowItem(
                             video = video,
                             progressFraction = progress,
+                            isLastPlayed = video.contentUri == lastPlayedUri,
                             onClick = { onPlayVideo(searchMatchingVideos, idx) },
                         )
                     }
@@ -247,6 +253,7 @@ fun LibraryScreen(
                                 items(recentVideos, key = { it.id }) { video ->
                                     val idx = recentVideos.indexOf(video)
                                     val progress = videoStates[video.contentUri]?.progressFraction ?: 0f
+                                    val isLastPlayed = video.contentUri == lastPlayedUri
                                     Column(
                                         modifier = Modifier
                                             .width(172.dp)
@@ -262,18 +269,39 @@ fun LibraryScreen(
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
                                             text = video.title,
-                                            color = RedPlayColors.TextPrimary,
+                                            color = if (isLastPlayed) RedPlayColors.AccentRed else RedPlayColors.TextPrimary,
                                             fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
+                                            fontWeight = if (isLastPlayed) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = video.folderName,
-                                            color = RedPlayColors.TextMuted,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (isLastPlayed) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(RedPlayColors.AccentRedDim)
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "RESUME",
+                                                        color = RedPlayColors.AccentRed,
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = 0.3.sp,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = video.folderName,
+                                                color = RedPlayColors.TextMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -357,49 +385,12 @@ fun LibraryScreen(
         }
     }
 
-    if (showStreamDialog) {
-        var url by remember { mutableStateOf("") }
-        FrostedSheetDialog(title = "Open Network Stream", onDismiss = { showStreamDialog = false }) {
-            Text(
-                text = "Paste any direct HTTP/HTTPS, MKV, MP4, or HLS (.m3u8) stream link.",
-                color = RedPlayColors.TextSecondary,
-                fontSize = 12.sp,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                placeholder = { Text("https://example.com/stream.m3u8", color = RedPlayColors.TextMuted) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RedPlayColors.AccentRed,
-                    unfocusedBorderColor = RedPlayColors.MatteDivider,
-                    cursorColor = RedPlayColors.AccentRed,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { showStreamDialog = false }) {
-                    Text("Cancel", color = RedPlayColors.TextSecondary)
-                }
-                Button(
-                    onClick = {
-                        val trimmed = url.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onPlayNetworkUrl(trimmed)
-                            showStreamDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RedPlayColors.AccentRed),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("Play Stream", color = Color.White)
-                }
-            }
-        }
+    if (showDownloaderDialog) {
+        UltimateDownloaderDialog(
+            manager = youtubeDlManager,
+            onPlayStream = onPlayNetworkUrl,
+            onDismiss = { showDownloaderDialog = false },
+        )
     }
 }
 
@@ -519,6 +510,7 @@ fun VideoRowItem(
     video: VideoItem,
     progressFraction: Float,
     onClick: () -> Unit,
+    isLastPlayed: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
@@ -541,9 +533,9 @@ fun VideoRowItem(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = video.title,
-                color = RedPlayColors.TextPrimary,
+                color = if (isLastPlayed) RedPlayColors.AccentRed else RedPlayColors.TextPrimary,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isLastPlayed) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -552,6 +544,22 @@ fun VideoRowItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (isLastPlayed) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(RedPlayColors.AccentRedDim)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = if (progressFraction > 0.02f) "RESUME" else "LAST",
+                            color = RedPlayColors.AccentRed,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.3.sp,
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))

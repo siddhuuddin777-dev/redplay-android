@@ -80,6 +80,12 @@ class RedPlayEngine(
 
     private var triedSwFallbackForItem = false
     private var triedFfmpegExtractorForItem = false
+    private var isOpeningPlaylist = false
+    private var pendingResumeUri: String? = null
+    private var pendingResumePosMs = 0L
+    private var resumeVerifiedForCurrentItem = false
+    private var hasReadyPosition = false
+    private var pendingAudioRestoreUri: String? = null
     private var currentQueue: List<VideoItem> = emptyList()
     private var currentExternalSubs: Map<String, List<MediaItem.SubtitleConfiguration>> = emptyMap()
     private var progressJob: Job? = null
@@ -208,10 +214,10 @@ class RedPlayEngine(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
+                /* minBufferMs = */ 20_000,
                 /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -243,20 +249,61 @@ class RedPlayEngine(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
-            if (!isPlaying) persistCurrentState()
+            if (!isPlaying && !isOpeningPlaylist && hasReadyPosition) {
+                persistCurrentState()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             _isBuffering.value = playbackState == Player.STATE_BUFFERING
             val player = exoPlayer ?: return
             if (playbackState == Player.STATE_READY) {
-                _durationMs.value = player.duration.coerceAtLeast(0L)
+                val dur = player.duration.coerceAtLeast(0L)
+                if (dur > 0L) _durationMs.value = dur
+
+                // Guarantee initial resume seek lands at saved position even if MKV/codec resets to 0
+                if (!resumeVerifiedForCurrentItem &&
+                    pendingResumeUri == _currentUri.value &&
+                    pendingResumePosMs > 2_000L
+                ) {
+                    val actualPos = player.currentPosition.coerceAtLeast(0L)
+                    val safeTarget = if (dur > 0L) {
+                        pendingResumePosMs.coerceIn(0L, (dur - 1_000L).coerceAtLeast(0L))
+                    } else {
+                        pendingResumePosMs
+                    }
+                    if (kotlin.math.abs(actualPos - safeTarget) > 2_500L && actualPos < 2_000L) {
+                        resumeVerifiedForCurrentItem = true
+                        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                        player.seekTo(safeTarget)
+                        _positionMs.value = safeTarget
+                    } else {
+                        resumeVerifiedForCurrentItem = true
+                        _positionMs.value = actualPos
+                    }
+                } else {
+                    resumeVerifiedForCurrentItem = true
+                }
+
+                hasReadyPosition = true
+                isOpeningPlaylist = false
                 updateActiveDecoderBadge()
                 refreshStreamInfo()
+                maybeRestorePendingAudioTrack()
             } else if (playbackState == Player.STATE_ENDED && _sleepEndOfVideo.value) {
                 _sleepEndOfVideo.value = false
                 player.pause()
                 showToast("Sleep timer paused playback")
+            }
+        }
+
+        override fun onRenderedFirstFrame() {
+            val player = exoPlayer ?: return
+            if (hasReadyPosition && resumeVerifiedForCurrentItem) {
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                if (pos > 0L || pendingResumePosMs <= 2_000L) {
+                    _positionMs.value = pos
+                }
             }
         }
 
@@ -277,14 +324,24 @@ class RedPlayEngine(
             parseTracks(tracks)
             updateActiveDecoderBadge()
             refreshStreamInfo()
+            maybeRestorePendingAudioTrack()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = exoPlayer ?: return
-            triedSwFallbackForItem = false
-            triedFfmpegExtractorForItem = false
-            _abRepeat.value = AbRepeatState()
             val uriStr = mediaItem?.localConfiguration?.uri?.toString().orEmpty()
+            val isSameInitialItem = isOpeningPlaylist && uriStr == pendingResumeUri
+
+            if (!isSameInitialItem) {
+                triedSwFallbackForItem = false
+                triedFfmpegExtractorForItem = false
+                _abRepeat.value = AbRepeatState()
+                pendingResumeUri = uriStr
+                pendingResumePosMs = 0L
+                resumeVerifiedForCurrentItem = true
+                hasReadyPosition = false
+            }
+
             val title = mediaItem?.mediaMetadata?.title?.toString()
                 ?.takeIf { it.isNotBlank() }
                 ?: uriStr.substringAfterLast('/').substringBefore('?').ifEmpty { "Video" }
@@ -292,19 +349,31 @@ class RedPlayEngine(
             _currentTitle.value = title
             _hasPrevious.value = player.hasPreviousMediaItem()
             _hasNext.value = player.hasNextMediaItem()
-            restorePerVideoPreferences(uriStr)
+            pendingAudioRestoreUri = uriStr
+            if (uriStr.isNotEmpty()) {
+                scope.launch { stateStore.setLastPlayedUri(uriStr) }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
             val player = exoPlayer ?: return
-            val pos = player.currentPosition.coerceAtLeast(0L)
+            val preservedPos = when {
+                !resumeVerifiedForCurrentItem && pendingResumePosMs > 2_000L -> pendingResumePosMs
+                else -> maxOf(player.currentPosition, _positionMs.value).coerceAtLeast(0L)
+            }
             val currentUri = player.currentMediaItem?.localConfiguration?.uri
 
-            // Step 1: Auto-fallback from HW+/HW to SW (FFmpeg) without crashing
+            // Step 1: Auto-fallback from HW+/HW to SW (FFmpeg) without losing timeline position
             if (!triedSwFallbackForItem && _decoderChoice.value != DecoderChoice.SW) {
                 triedSwFallbackForItem = true
+                isOpeningPlaylist = true
+                hasReadyPosition = false
+                resumeVerifiedForCurrentItem = false
+                pendingResumeUri = _currentUri.value
+                pendingResumePosMs = preservedPos
+                _positionMs.value = preservedPos
                 applyDecoderChoice(DecoderChoice.SW, persist = false)
-                player.seekTo(pos)
+                player.seekTo(preservedPos)
                 player.prepare()
                 player.playWhenReady = true
                 showToast("Auto-switched to SW (FFmpeg) decoder")
@@ -319,8 +388,14 @@ class RedPlayEngine(
                 triedFfmpegExtractorForItem = true
                 val item = player.currentMediaItem ?: return
                 runCatching {
+                    isOpeningPlaylist = true
+                    hasReadyPosition = false
+                    resumeVerifiedForCurrentItem = false
+                    pendingResumeUri = _currentUri.value
+                    pendingResumePosMs = preservedPos
+                    _positionMs.value = preservedPos
                     val source = FfmpegMediaSourceFactory(dataSourceFactory!!).createMediaSource(item)
-                    player.setMediaSource(source, pos)
+                    player.setMediaSource(source, preservedPos)
                     player.prepare()
                     player.playWhenReady = true
                     showToast("Using FFmpeg container reader")
@@ -328,6 +403,7 @@ class RedPlayEngine(
                 }
             }
 
+            isOpeningPlaylist = false
             showToast("Playback error: ${error.errorCodeName.replace('_', ' ').lowercase()}")
         }
     }
@@ -343,14 +419,47 @@ class RedPlayEngine(
             stateStore.ensureLoaded()
 
             val player = getOrCreatePlayer()
+            isOpeningPlaylist = true
+            hasReadyPosition = false
             currentQueue = videos
             triedSwFallbackForItem = false
             triedFfmpegExtractorForItem = false
             _abRepeat.value = AbRepeatState()
 
             val safeIndex = startIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
-            val startVideo = videos.getOrNull(safeIndex) ?: return@launch
+            val startVideo = videos.getOrNull(safeIndex) ?: run {
+                isOpeningPlaylist = false
+                return@launch
+            }
             val savedState = stateStore.getState(startVideo.contentUri)
+
+            val resumePos = if (currentSettings.rememberPosition &&
+                savedState != null && !savedState.completed && savedState.positionMs > 2_000L
+            ) {
+                savedState.positionMs
+            } else {
+                0L
+            }
+
+            pendingResumeUri = startVideo.contentUri
+            pendingResumePosMs = resumePos
+            resumeVerifiedForCurrentItem = resumePos <= 2_000L
+            pendingAudioRestoreUri = startVideo.contentUri
+
+            _currentUri.value = startVideo.contentUri
+            _currentTitle.value = initialTitleOverride?.takeIf { it.isNotBlank() } ?: startVideo.fileName
+            _positionMs.value = resumePos
+            if (savedState != null && savedState.durationMs > 0L) {
+                _durationMs.value = savedState.durationMs
+            }
+
+            // Record as most recently played immediately for red highlight in library & folders
+            stateStore.updateState(startVideo.contentUri, markAsLastPlayed = true) {
+                it.copy(lastPlayedAtMs = System.currentTimeMillis())
+            }
+
+            // Stop prior item cleanly before applying decoder choice so DecoderManager never wipes resumePos
+            player.stop()
 
             val preferredDecoder = savedState?.decoderChoice ?: currentSettings.defaultDecoder
             applyDecoderChoice(preferredDecoder, persist = false)
@@ -375,16 +484,6 @@ class RedPlayEngine(
                     .build()
             }
 
-            val resumePos = if (currentSettings.rememberPosition &&
-                savedState != null && !savedState.completed && savedState.positionMs > 2_000L
-            ) {
-                savedState.positionMs
-            } else {
-                0L
-            }
-
-            _currentUri.value = startVideo.contentUri
-            _currentTitle.value = initialTitleOverride?.takeIf { it.isNotBlank() } ?: startVideo.fileName
             player.setMediaItems(mediaItems, safeIndex, resumePos)
             _hasPrevious.value = safeIndex > 0
             _hasNext.value = safeIndex < mediaItems.lastIndex
@@ -406,7 +505,6 @@ class RedPlayEngine(
 
             player.prepare()
             player.playWhenReady = true
-            restorePerVideoPreferences(startVideo.contentUri)
             if (resumePos > 2_000L) {
                 showToast("Resumed at ${Formatters.formatDurationFull(resumePos)}")
             }
@@ -455,6 +553,8 @@ class RedPlayEngine(
     fun seekTo(positionMs: Long, exact: Boolean = false) {
         val player = exoPlayer ?: return
         val clamped = positionMs.coerceIn(0L, player.duration.coerceAtLeast(0L))
+        pendingResumePosMs = 0L
+        resumeVerifiedForCurrentItem = true
         player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
         player.seekTo(clamped)
         _positionMs.value = clamped
@@ -512,8 +612,8 @@ class RedPlayEngine(
         val manager = decoderManager
         if (manager != null && exoPlayer != null) {
             runCatching {
-                manager.selectVideoDecoder(mode)
-                manager.selectAudioDecoder(mode)
+                if (manager.videoMode != mode) manager.selectVideoDecoder(mode)
+                if (manager.audioMode != mode) manager.selectAudioDecoder(mode)
             }
         }
         _activeDecoderBadge.value = choice.label
@@ -784,18 +884,24 @@ class RedPlayEngine(
         _subtitlesDisabled.value = !anySubSelected && subs.isNotEmpty()
     }
 
-    private fun restorePerVideoPreferences(uriKey: String) {
-        if (!currentSettings.rememberAudioTrack) return
+    private fun maybeRestorePendingAudioTrack() {
+        val uriKey = pendingAudioRestoreUri ?: return
+        if (!currentSettings.rememberAudioTrack) {
+            pendingAudioRestoreUri = null
+            return
+        }
+        val tracks = _audioTracks.value
+        if (tracks.isEmpty()) return
+        pendingAudioRestoreUri = null
         val saved = stateStore.getState(uriKey) ?: return
-        scope.launch {
-            delay(350L) // Wait for initial track info
-            val match = _audioTracks.value.firstOrNull {
-                (saved.audioTrackId != null && it.id == saved.audioTrackId) ||
-                    (saved.audioLanguage != null && it.language == saved.audioLanguage)
-            }
-            if (match != null && !match.isSelected) {
-                selectAudioTrack(match)
-            }
+        if (saved.audioTrackId == null && saved.audioLanguage == null) return
+        if (tracks.size <= 1) return
+        val match = tracks.firstOrNull {
+            (saved.audioTrackId != null && it.id == saved.audioTrackId) ||
+                (saved.audioLanguage != null && it.language == saved.audioLanguage)
+        }
+        if (match != null && !match.isSelected) {
+            selectAudioTrack(match)
         }
     }
 
@@ -829,20 +935,27 @@ class RedPlayEngine(
             while (true) {
                 val player = exoPlayer
                 if (player != null) {
-                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val ready = hasReadyPosition && !isOpeningPlaylist && resumeVerifiedForCurrentItem
                     val dur = player.duration.coerceAtLeast(0L)
-                    _positionMs.value = pos
-                    _bufferedPositionMs.value = player.bufferedPosition.coerceAtLeast(0L)
                     if (dur > 0L) _durationMs.value = dur
+                    _bufferedPositionMs.value = player.bufferedPosition.coerceAtLeast(0L)
 
-                    val ab = _abRepeat.value
-                    if (ab.isActive && pos >= (ab.endMs ?: Long.MAX_VALUE)) {
-                        player.seekTo(ab.startMs ?: 0L)
-                    }
+                    if (ready && player.playbackState != Player.STATE_IDLE) {
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        // Prevent transient 0L reads during buffering/seek from flashing the seekbar back to 00:00:00
+                        if (pos > 0L || pendingResumePosMs <= 2_000L || player.playbackState == Player.STATE_ENDED) {
+                            _positionMs.value = pos
+                        }
 
-                    tick++
-                    if (tick % 20 == 0 && player.isPlaying) {
-                        persistCurrentState()
+                        val ab = _abRepeat.value
+                        if (ab.isActive && pos >= (ab.endMs ?: Long.MAX_VALUE)) {
+                            player.seekTo(ab.startMs ?: 0L)
+                        }
+
+                        tick++
+                        if (tick % 20 == 0 && player.isPlaying) {
+                            persistCurrentState()
+                        }
                     }
                 }
                 delay(200L)
@@ -854,14 +967,19 @@ class RedPlayEngine(
         val player = exoPlayer ?: return
         val key = _currentUri.value
         if (key.isEmpty()) return
+        // Never wipe a valid saved resume position while opening, buffering before READY, or unverified
+        if (isOpeningPlaylist || !hasReadyPosition || !resumeVerifiedForCurrentItem) return
+        if (player.playbackState == Player.STATE_IDLE) return
+
         val pos = player.currentPosition.coerceAtLeast(0L)
         val dur = player.duration.coerceAtLeast(0L)
+        if (pos == 0L && pendingResumePosMs > 2_000L && player.playbackState != Player.STATE_ENDED) return
         val done = dur > 0L && pos >= (dur * 0.96).toLong()
         scope.launch {
-            stateStore.updateState(key) {
+            stateStore.updateState(key, markAsLastPlayed = true) {
                 it.copy(
                     positionMs = if (done) 0L else pos,
-                    durationMs = dur,
+                    durationMs = if (dur > 0L) dur else it.durationMs,
                     lastPlayedAtMs = System.currentTimeMillis(),
                     completed = done,
                 )

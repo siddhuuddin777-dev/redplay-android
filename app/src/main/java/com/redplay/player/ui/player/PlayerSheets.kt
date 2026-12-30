@@ -87,6 +87,12 @@ fun FrostedSheetDialog(
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         dialogWindow?.applyFrostedBlurIfSupported(24f)
+        dialogWindow?.let { win ->
+            val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+            ctrl.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctrl.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
 
         Box(
             modifier = Modifier

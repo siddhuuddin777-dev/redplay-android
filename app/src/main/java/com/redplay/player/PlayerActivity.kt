@@ -202,6 +202,7 @@ class PlayerActivity : ComponentActivity() {
             OrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             OrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         }
+        window.decorView.post { hideSystemBars() }
     }
 
     private fun hideSystemBars() {
@@ -211,6 +212,11 @@ class PlayerActivity : ComponentActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        hideSystemBars()
     }
 
     override fun onResume() {
@@ -336,10 +342,10 @@ class PlayerActivity : ComponentActivity() {
             putExtra(EXTRA_VAULTED, vaulted)
         }
 
-        fun createStreamIntent(context: Context, url: String): Intent =
+        fun createStreamIntent(context: Context, url: String, title: String? = null): Intent =
             Intent(context, PlayerActivity::class.java).apply {
                 data = Uri.parse(url)
-                putExtra(EXTRA_TITLE, Uri.parse(url).lastPathSegment?.substringBefore('?') ?: url)
+                putExtra(EXTRA_TITLE, title?.takeIf { it.isNotBlank() } ?: Uri.parse(url).lastPathSegment?.substringBefore('?') ?: url)
             }
     }
 }
