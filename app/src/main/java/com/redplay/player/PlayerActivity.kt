@@ -60,6 +60,12 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val app = application as RedPlayApp
@@ -114,10 +120,13 @@ class PlayerActivity : ComponentActivity() {
                             stopService(Intent(this, PlaybackService::class.java))
                         }
                     },
-                    onSetSystemBarsVisible = { visible -> setSystemBarsVisible(visible) },
+                    onReapplyImmersive = { hideSystemBars() },
                 )
             }
         }
+
+        hideSystemBars()
+        window.decorView.post { hideSystemBars() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -195,21 +204,40 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun setSystemBarsVisible(visible: Boolean) {
+    private fun hideSystemBars() {
+        if (isInPipMode) return
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (visible) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        }
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        hideSystemBars()
     }
 
     private fun buildPipParams(): PictureInPictureParams {
         val app = application as RedPlayApp
         val size = app.redPlayEngine.videoSize.value
-        val ratio = if (size.width > 0 && size.height > 0) {
-            val raw = (size.width.toFloat() * size.pixelWidthHeightRatio) / size.height.toFloat()
+        val raw = com.redplay.player.core.model.VideoGeometry.displayAspectRatio(
+            width = size.width,
+            height = size.height,
+            pixelWidthHeightRatio = size.pixelWidthHeightRatio,
+            unappliedRotationDegrees = size.unappliedRotationDegrees,
+        )
+        val ratio = if (raw > 0f) {
             when {
                 raw < 0.5f -> Rational(1, 2)
                 raw > 2.3f -> Rational(23, 10)

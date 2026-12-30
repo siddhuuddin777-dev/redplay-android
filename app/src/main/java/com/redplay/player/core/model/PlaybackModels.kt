@@ -33,6 +33,32 @@ enum class AspectMode(val label: String) {
     }
 }
 
+/** Pure helper computing true upright display aspect ratio honoring rotation metadata. */
+object VideoGeometry {
+    fun normalizedRotation(unappliedRotationDegrees: Int): Int {
+        val mod = ((unappliedRotationDegrees % 360) + 360) % 360
+        return if (mod % 90 == 0) mod else 0
+    }
+
+    fun displayAspectRatio(
+        width: Int,
+        height: Int,
+        pixelWidthHeightRatio: Float = 1f,
+        unappliedRotationDegrees: Int = 0,
+    ): Float {
+        if (width <= 0 || height <= 0) return 0f
+        val safePar = if (pixelWidthHeightRatio > 0f && pixelWidthHeightRatio.isFinite()) {
+            pixelWidthHeightRatio
+        } else {
+            1f
+        }
+        val rawW = width.toFloat() * safePar
+        val rawH = height.toFloat()
+        val rot = normalizedRotation(unappliedRotationDegrees)
+        return if (rot == 90 || rot == 270) rawH / rawW else rawW / rawH
+    }
+}
+
 /** Repeat modes available in the expanded quick-action row. */
 enum class RepeatModeChoice(val label: String) {
     OFF("Off"),

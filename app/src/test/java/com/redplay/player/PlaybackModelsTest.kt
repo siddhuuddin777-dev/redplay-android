@@ -61,4 +61,21 @@ class PlaybackModelsTest {
         assertNull(cleared.endMs)
         assertFalse(cleared.isActive)
     }
+
+    @Test
+    fun videoGeometry_handlesRotationAndPixelAspectRatio() {
+        val landscape = com.redplay.player.core.model.VideoGeometry.displayAspectRatio(1920, 1080, 1f, 0)
+        assertEquals(16f / 9f, landscape, 0.001f)
+
+        val rotated90 = com.redplay.player.core.model.VideoGeometry.displayAspectRatio(1920, 1080, 1f, 90)
+        assertEquals(9f / 16f, rotated90, 0.001f)
+
+        val rotated270 = com.redplay.player.core.model.VideoGeometry.displayAspectRatio(1920, 1080, 1f, -90)
+        assertEquals(9f / 16f, rotated270, 0.001f)
+
+        val anamorphic = com.redplay.player.core.model.VideoGeometry.displayAspectRatio(720, 480, 1.2121f, 0)
+        assertEquals((720f * 1.2121f) / 480f, anamorphic, 0.001f)
+
+        assertEquals(0f, com.redplay.player.core.model.VideoGeometry.displayAspectRatio(0, 1080, 1f, 0), 0.001f)
+    }
 }

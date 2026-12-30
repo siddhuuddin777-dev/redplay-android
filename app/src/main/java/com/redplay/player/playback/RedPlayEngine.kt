@@ -226,6 +226,7 @@ class RedPlayEngine(
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
+            .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekParameters(SeekParameters.CLOSEST_SYNC)

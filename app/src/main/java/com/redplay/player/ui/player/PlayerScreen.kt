@@ -8,8 +8,10 @@ import android.graphics.Paint
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -28,12 +30,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,12 +73,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import com.redplay.player.core.data.SettingsRepository
 import com.redplay.player.core.model.AspectMode
 import com.redplay.player.core.model.LongPressSpeedBehavior
 import com.redplay.player.core.model.PlayerSettings
 import com.redplay.player.core.model.SubtitleAppearance
+import com.redplay.player.core.model.VideoGeometry
 import com.redplay.player.core.util.ScreenshotHelper
 import com.redplay.player.playback.RedPlayEngine
 import com.redplay.player.playback.SubtitleHelper
@@ -94,7 +101,7 @@ fun PlayerScreen(
     onSetBrightness: (Float) -> Unit,
     getCurrentBrightness: () -> Float,
     onToggleBackgroundService: (Boolean) -> Unit,
-    onSetSystemBarsVisible: (Boolean) -> Unit,
+    onReapplyImmersive: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -149,7 +156,7 @@ fun PlayerScreen(
     var containerWidthPx by remember { mutableFloatStateOf(1f) }
     var containerHeightPx by remember { mutableFloatStateOf(1f) }
 
-    // Pinch-to-zoom & pan state (applied on GPU graphicsLayer for zero 120Hz jank)
+    // Pinch-to-zoom & pan state (applied on GPU graphicsLayer only when user zooms/mirrors)
     var pinchScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -186,9 +193,17 @@ fun PlayerScreen(
         }
     }
 
-    // Sync system bars with controls visibility
-    LaunchedEffect(controlsVisible, isInPipMode) {
-        onSetSystemBarsVisible(controlsVisible && !isInPipMode)
+    // Keep system bars hidden permanently in immersive fullscreen mode (transient swipe only)
+    LaunchedEffect(controlsVisible, activeSheet, isInPipMode) {
+        if (!isInPipMode) onReapplyImmersive()
+    }
+
+    // Always keep quick-action row collapsed to the first 5 icons + '>' until explicitly tapped
+    LaunchedEffect(title) {
+        quickExpanded = false
+    }
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) quickExpanded = false
     }
 
     // Auto-hide controls after 4 seconds while playing
@@ -216,49 +231,15 @@ fun PlayerScreen(
         }
     }
 
-    // Compute exact video Surface size based on AspectMode
-    val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
-        (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
-    } else {
-        16f / 9f
-    }
-    val containerAspect = containerWidthPx / containerHeightPx.coerceAtLeast(1f)
-    val baseScaleX: Float
-    val baseScaleY: Float
-    when (aspectMode) {
-        AspectMode.FIT -> {
-            if (videoAspect > containerAspect) {
-                baseScaleX = 1f
-                baseScaleY = containerAspect / videoAspect
-            } else {
-                baseScaleX = videoAspect / containerAspect
-                baseScaleY = 1f
-            }
-        }
-        AspectMode.FILL -> {
-            if (videoAspect > containerAspect) {
-                baseScaleX = videoAspect / containerAspect
-                baseScaleY = 1f
-            } else {
-                baseScaleX = 1f
-                baseScaleY = containerAspect / videoAspect
-            }
-        }
-        AspectMode.STRETCH -> {
-            baseScaleX = 1f
-            baseScaleY = 1f
-        }
-        AspectMode.ORIGINAL -> {
-            if (videoSize.width > 0 && videoSize.height > 0 && containerWidthPx > 0f) {
-                baseScaleX = (videoSize.width / containerWidthPx).coerceIn(0.25f, 4f)
-                baseScaleY = (videoSize.height / containerHeightPx).coerceIn(0.25f, 4f)
-            } else {
-                baseScaleX = 1f
-                baseScaleY = 1f
-            }
-        }
-    }
-
+    // True display aspect ratio honoring rotation metadata (no double-scaling!)
+    val unappliedRotation = VideoGeometry.normalizedRotation(videoSize.unappliedRotationDegrees)
+    val displayAspectRatio = VideoGeometry.displayAspectRatio(
+        width = videoSize.width,
+        height = videoSize.height,
+        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+        unappliedRotationDegrees = unappliedRotation,
+    )
+    val useTextureForRotation = unappliedRotation != 0
     val player = remember { engine.getOrCreatePlayer() }
 
     Box(
@@ -270,13 +251,14 @@ fun PlayerScreen(
                 containerHeightPx = it.height.toFloat().coerceAtLeast(1f)
             },
     ) {
-        // Hardware-accelerated SurfaceView (zero copy, HDR/4K/120Hz Snapdragon 7s Gen 4 optimal)
+        // Media3 AspectRatioFrameLayout sizes SurfaceView directly to the exact video rectangle.
+        // Zero double-scaling, zero sideways frames, zero tiny vertical crop.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = baseScaleX * pinchScale * if (mirrorEnabled) -1f else 1f
-                    scaleY = baseScaleY * pinchScale
+                    scaleX = pinchScale * if (mirrorEnabled) -1f else 1f
+                    scaleY = pinchScale
                     translationX = panOffset.x
                     translationY = panOffset.y
                 },
@@ -285,7 +267,25 @@ fun PlayerScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    SurfaceView(ctx).apply {
+                    val outer = FrameLayout(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(AndroidColor.BLACK)
+                        clipChildren = true
+                        clipToPadding = true
+                    }
+                    val arLayout = AspectRatioFrameLayout(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER,
+                        )
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        clipChildren = false
+                    }
+                    val sv = SurfaceView(ctx).apply {
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -293,7 +293,6 @@ fun PlayerScreen(
                         keepScreenOn = true
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
-                                // Match display frame rate gently on API 30+ for judder-free playback
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && videoSize.height > 0) {
                                     runCatching {
                                         holder.surface.setFrameRate(
@@ -307,35 +306,138 @@ fun PlayerScreen(
                             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
                             override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
                         })
-                        player.setVideoSurfaceView(this)
-                        surfaceViewRef = this
                     }
-                },
-                update = { sv ->
+                    arLayout.addView(sv)
+                    outer.addView(arLayout)
+                    outer.tag = Pair(arLayout, sv)
+                    player.setVideoSurfaceView(sv)
                     surfaceViewRef = sv
-                    // Subtle Clarity Enhance overlay tinting on the View hardware layer
-                    if (enhanceEnabled) {
-                        val cm = ColorMatrix().apply {
-                            setSaturation(1.18f)
+                    outer
+                },
+                update = { outer ->
+                    val holderPair = outer.tag as? Pair<*, *> ?: return@AndroidView
+                    val arLayout = holderPair.first as? AspectRatioFrameLayout ?: return@AndroidView
+                    val sv = holderPair.second as? SurfaceView
+
+                    // Handle unapplied rotation metadata via TextureView if a codec doesn't rotate pixels
+                    val existingTv = arLayout.findViewWithTag<TextureView>("rotated_texture")
+                    if (useTextureForRotation) {
+                        val tv = existingTv ?: TextureView(outer.context).apply {
+                            tag = "rotated_texture"
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER,
+                            )
+                            keepScreenOn = true
+                            sv?.visibility = View.GONE
+                            if (sv != null) player.clearVideoSurfaceView(sv)
+                            arLayout.addView(this)
+                            player.setVideoTextureView(this)
                         }
-                        val contrast = 1.08f
-                        val translate = (-0.5f * contrast + 0.5f) * 255f
-                        cm.postConcat(
-                            ColorMatrix(
-                                floatArrayOf(
-                                    contrast, 0f, 0f, 0f, translate,
-                                    0f, contrast, 0f, 0f, translate,
-                                    0f, 0f, contrast, 0f, translate,
-                                    0f, 0f, 0f, 1f, 0f,
+                        tv.rotation = unappliedRotation.toFloat()
+                        arLayout.post {
+                            val lw = arLayout.width
+                            val lh = arLayout.height
+                            if (lw > 0 && lh > 0) {
+                                val isRot90 = unappliedRotation == 90 || unappliedRotation == 270
+                                val desiredW = if (isRot90) lh else lw
+                                val desiredH = if (isRot90) lw else lh
+                                val tvLp = tv.layoutParams as FrameLayout.LayoutParams
+                                if (tvLp.width != desiredW || tvLp.height != desiredH) {
+                                    tvLp.width = desiredW
+                                    tvLp.height = desiredH
+                                    tvLp.gravity = Gravity.CENTER
+                                    tv.layoutParams = tvLp
+                                }
+                            }
+                        }
+                    } else if (existingTv != null) {
+                        player.clearVideoTextureView(existingTv)
+                        arLayout.removeView(existingTv)
+                        if (sv != null) {
+                            sv.visibility = View.VISIBLE
+                            player.setVideoSurfaceView(sv)
+                            surfaceViewRef = sv
+                        }
+                    } else if (sv != null) {
+                        surfaceViewRef = sv
+                    }
+
+                    // Update AspectRatioFrameLayout mode and exact rotated aspect ratio
+                    if (displayAspectRatio > 0f) {
+                        arLayout.setAspectRatio(displayAspectRatio)
+                    }
+
+                    val lp = arLayout.layoutParams as FrameLayout.LayoutParams
+                    when (aspectMode) {
+                        AspectMode.FIT -> {
+                            arLayout.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                            ) {
+                                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                                arLayout.layoutParams = lp
+                            }
+                        }
+                        AspectMode.FILL -> {
+                            arLayout.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                            ) {
+                                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                                arLayout.layoutParams = lp
+                            }
+                        }
+                        AspectMode.STRETCH -> {
+                            arLayout.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                            ) {
+                                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                                arLayout.layoutParams = lp
+                            }
+                        }
+                        AspectMode.ORIGINAL -> {
+                            arLayout.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            val isRot90 = unappliedRotation == 90 || unappliedRotation == 270
+                            val targetW = if (isRot90) videoSize.height else videoSize.width
+                            val targetH = if (isRot90) videoSize.width else videoSize.height
+                            if (targetW > 0 && targetH > 0 && (lp.width != targetW || lp.height != targetH)) {
+                                lp.width = targetW
+                                lp.height = targetH
+                                arLayout.layoutParams = lp
+                            }
+                        }
+                    }
+
+                    // Clarity Enhance color matrix filter when toggled on
+                    val activeView: View? = existingTv ?: sv
+                    if (activeView != null) {
+                        if (enhanceEnabled) {
+                            val cm = ColorMatrix().apply { setSaturation(1.18f) }
+                            val contrast = 1.08f
+                            val translate = (-0.5f * contrast + 0.5f) * 255f
+                            cm.postConcat(
+                                ColorMatrix(
+                                    floatArrayOf(
+                                        contrast, 0f, 0f, 0f, translate,
+                                        0f, contrast, 0f, 0f, translate,
+                                        0f, 0f, contrast, 0f, translate,
+                                        0f, 0f, 0f, 1f, 0f,
+                                    ),
                                 ),
-                            ),
-                        )
-                        sv.setLayerType(
-                            View.LAYER_TYPE_HARDWARE,
-                            Paint().apply { colorFilter = ColorMatrixColorFilter(cm) },
-                        )
-                    } else {
-                        sv.setLayerType(View.LAYER_TYPE_NONE, null)
+                            )
+                            activeView.setLayerType(
+                                View.LAYER_TYPE_HARDWARE,
+                                Paint().apply { colorFilter = ColorMatrixColorFilter(cm) },
+                            )
+                        } else {
+                            activeView.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
                     }
                 },
             )
@@ -503,7 +605,15 @@ fun PlayerScreen(
                 exit = fadeOut(tween(180)),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Column(modifier = Modifier.fillMaxWidth().displayCutoutPadding()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
+                            ),
+                        ),
+                ) {
                     PlayerTopBar(
                         title = title,
                         showEnhanceButton = settings.showEnhanceButton,
@@ -586,7 +696,11 @@ fun PlayerScreen(
                         engine.showToast(aspectMode.label)
                     },
                     onEnterPip = onEnterPip,
-                    modifier = Modifier.displayCutoutPadding(),
+                    modifier = Modifier.windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                        ),
+                    ),
                 )
             }
         }
@@ -602,7 +716,9 @@ fun PlayerScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .displayCutoutPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                    )
                     .padding(start = 24.dp),
             )
         }
@@ -615,6 +731,11 @@ fun PlayerScreen(
                 behavior = settings.longPressBehavior,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
+                        ),
+                    )
                     .padding(top = 20.dp),
             )
 

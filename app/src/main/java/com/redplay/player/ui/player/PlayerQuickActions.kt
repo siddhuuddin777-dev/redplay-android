@@ -1,11 +1,5 @@
 package com.redplay.player.ui.player
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -146,12 +140,8 @@ fun PlayerQuickActions(
             )
         }
 
-        // Expandable extra tools (Night mode, Loop, A–B, Mirror, Sleep timer)
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(tween(150)) + expandHorizontally(tween(160)),
-            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(140)),
-        ) {
+        // Expandable extra tools (Night mode, Loop, A–B, Mirror, Sleep timer) — strictly hidden until '>' tapped
+        if (expanded) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
