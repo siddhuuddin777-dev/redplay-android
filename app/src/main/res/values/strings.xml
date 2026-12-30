@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">RedPlay</string>
+    <string name="notification_channel_name">Playback</string>
+    <string name="notification_channel_desc">Background audio and media controls</string>
+</resources>
