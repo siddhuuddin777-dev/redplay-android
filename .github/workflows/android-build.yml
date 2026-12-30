@@ -111,8 +111,8 @@ jobs:
 
             - **Target ABI:** `arm64-v8a` (optimized for Snapdragon 7s Gen 4, 120Hz AMOLED, Android 17)
             - **Ultimate Downloader:** Built-in `youtubedl-android 0.18.1` (`yt-dlp` + `FFmpeg`) supporting 1000+ sites, direct `.mp4`/`.mkv`/`.m3u8` links, format/quality picker (4K → 360p, MP3/M4A/Opus), Stream Only, background notification with speed/ETA, saves directly to `Movies/RedPlay` or `Music/RedPlay`, updatable from Settings
-            - **Codec Engine:** Media3 ExoPlayer 1.11.1 + NextLib FFmpeg (`HW+` / `HW` / `SW` with automatic SW fallback & zero-reset resume)
-            - **UI Highlights:** Pure `#000000` AMOLED + `#FF2A3C` Red accent, true immersive fullscreen (hidden status/nav bars + cutout padding), last-played video highlighted in red with `RESUME`/`LAST` badge
+            - **Codec & Seeking Engine:** Media3 ExoPlayer 1.11.1 + NextLib FFmpeg (`HW+` / `HW` / `SW` atomic timestamp-preserving switch, `CLOSEST_SYNC` zero-freeze seeking, `SeekCoordinator` grace window preventing seekbar snap-back to `00:00:00`, `DefaultExtractorsFactory` CBR seeking, zero-reset resume)
+            - **UI & Icon Highlights:** Pure `#000000` AMOLED + `#FF2A3C` Red accent, crisp MX-style white rounded play triangle on `#FF2A3C` adaptive/round/monochrome/legacy launcher icons, true immersive fullscreen (hidden status/nav bars + cutout padding), last-played video highlighted in red with `RESUME`/`LAST` badge
             - **Private Folder Security:** Strict `BIOMETRIC_STRONG` fingerprint lock for unlock and every Settings privacy change (no unauthenticated reset or PIN bypass), instant re-lock on background/screen-off/route exit, unconditional `FLAG_SECURE` inside Private Folder & private playback (PiP/background play disabled), `.nomedia` + hidden URI filtering + `MediaStore.createDeleteRequest`
             - **Subtitles:** Embedded & external `.srt`, `.ass/.ssa` (`libass`), `.vtt`, `.sub`, `PGS`, `VobSub`, `DVB` + sync offset & styling
             - **Signing:** ${{ env.SIGNING_MODE }} (persistent cert for seamless in-place updates)

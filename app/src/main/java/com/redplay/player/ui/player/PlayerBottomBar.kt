@@ -2,8 +2,8 @@ package com.redplay.player.ui.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +52,9 @@ import com.redplay.player.ui.theme.RedPlayColors
 /**
  * Classic MX Player bottom control bar:
  * - Full-width crisp Red (#FF2A3C) seekbar with tabular `tnum` HH:MM:SS timestamps left & right.
+ * - Unified `pointerInput(Unit)` + `rememberUpdatedState` gesture handler so duration updates
+ *   never cancel an active drag, and `onSeekStart` / `onSeekFinished` / `onSeekCancel`
+ *   explicitly pause polling and commit `seekTo(...)` before releasing `isUserSeeking`.
  * - Far left: Lock screen button.
  * - Center: Previous | Play/Pause | Next.
  * - Far right: Aspect Ratio / Zoom fit + PiP (Picture-in-Picture).
@@ -62,7 +67,10 @@ fun PlayerBottomBar(
     isPlaying: Boolean,
     hasPrevious: Boolean,
     hasNext: Boolean,
-    onSeek: (Long, Boolean) -> Unit,
+    onSeekStart: () -> Unit,
+    onSeekPreview: (Long) -> Unit,
+    onSeekFinished: (Long) -> Unit,
+    onSeekCancel: () -> Unit,
     onLock: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
@@ -74,6 +82,12 @@ fun PlayerBottomBar(
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnSeekStart by rememberUpdatedState(onSeekStart)
+    val currentOnSeekPreview by rememberUpdatedState(onSeekPreview)
+    val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val currentOnSeekCancel by rememberUpdatedState(onSeekCancel)
 
     val activeFraction = if (isDragging) {
         dragFraction
@@ -89,7 +103,12 @@ fun PlayerBottomBar(
         0f
     }
 
-    val displayedPositionMs = if (isDragging) (dragFraction * durationMs).toLong() else positionMs
+    val displayedPositionMs = if (isDragging && durationMs > 0L) {
+        (dragFraction.toDouble() * durationMs.toDouble()).toLong().coerceIn(0L, durationMs)
+    } else {
+        positionMs.coerceAtLeast(0L)
+    }
+
     val tabularStyle = remember {
         TextStyle(
             fontSize = 12.sp,
@@ -107,9 +126,9 @@ fun PlayerBottomBar(
                     colors = listOf(Color.Transparent, Color(0x88000000), Color(0xEB000000)),
                 ),
             )
-            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
     ) {
-        // Timestamps + Full-width crisp Red seekbar
+        // Timestamps + Full-width crisp Red seekbar (40dp comfortable touch target)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -122,43 +141,65 @@ fun PlayerBottomBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .height(40.dp)
                     .padding(horizontal = 12.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(durationMs) {
-                        detectTapGestures { offset ->
-                            if (durationMs > 0L) {
-                                val f = (offset.x / trackWidthPx).coerceIn(0f, 1f)
-                                onSeek((f * durationMs).toLong(), true)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val dur = currentDurationMs
+                            if (dur <= 0L) {
+                                // Still consume pointer so tapping seekbar doesn't toggle controls
+                                down.consume()
+                                return@awaitEachGesture
                             }
+
+                            var activeId = down.id
+                            var fraction = (down.position.x / trackWidthPx).coerceIn(0f, 1f)
+                            down.consume()
+
+                            isDragging = true
+                            dragFraction = fraction
+                            currentOnSeekStart()
+                            currentOnSeekPreview((fraction.toDouble() * dur.toDouble()).toLong())
+
+                            var cancelled = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activeChange = event.changes.firstOrNull { it.id == activeId }
+                                    ?: event.changes.firstOrNull { it.pressed }?.also { activeId = it.id }
+
+                                if (activeChange == null || !activeChange.pressed) {
+                                    break
+                                }
+                                if (activeChange.isConsumed) {
+                                    cancelled = true
+                                    break
+                                }
+                                val latestDur = currentDurationMs
+                                if (latestDur > 0L && (activeChange.positionChanged() || activeChange.pressed)) {
+                                    fraction = (activeChange.position.x / trackWidthPx).coerceIn(0f, 1f)
+                                    dragFraction = fraction
+                                    currentOnSeekPreview((fraction.toDouble() * latestDur.toDouble()).toLong())
+                                }
+                                activeChange.consume()
+                            }
+
+                            val finalDur = currentDurationMs
+                            if (!cancelled && finalDur > 0L) {
+                                val targetMs = (fraction.toDouble() * finalDur.toDouble()).toLong()
+                                    .coerceIn(0L, finalDur)
+                                // Commit seek BEFORE releasing dragging/isUserSeeking flags
+                                currentOnSeekFinished(targetMs)
+                            } else {
+                                currentOnSeekCancel()
+                            }
+                            isDragging = false
                         }
-                    }
-                    .pointerInput(durationMs) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                if (durationMs > 0L) {
-                                    isDragging = true
-                                    dragFraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
-                                }
-                            },
-                            onDragEnd = {
-                                if (isDragging && durationMs > 0L) {
-                                    onSeek((dragFraction * durationMs).toLong(), true)
-                                }
-                                isDragging = false
-                            },
-                            onDragCancel = { isDragging = false },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                if (durationMs > 0L) {
-                                    dragFraction = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
-                                }
-                            },
-                        )
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(22.dp)) {
                     val trackHeight = if (isDragging) 4.dp.toPx() else 3.dp.toPx()
                     val yCenter = size.height / 2f
                     val top = yCenter - trackHeight / 2f
@@ -183,7 +224,7 @@ fun PlayerBottomBar(
                     }
 
                     // Active Red (#FF2A3C) track
-                    val activeWidth = (size.width * activeFraction).coerceAtLeast(0f)
+                    val activeWidth = (size.width * activeFraction).coerceIn(0f, size.width)
                     if (activeWidth > 0f) {
                         drawRoundRect(
                             color = RedPlayColors.AccentRed,
@@ -194,11 +235,11 @@ fun PlayerBottomBar(
                     }
 
                     // Crisp Red thumb (no shiny halo)
-                    val thumbRadius = if (isDragging) 8.dp.toPx() else 6.dp.toPx()
+                    val thumbRadius = if (isDragging) 8.5.dp.toPx() else 6.dp.toPx()
                     drawCircle(
                         color = RedPlayColors.AccentRed,
                         radius = thumbRadius,
-                        center = Offset(activeWidth.coerceIn(0f, size.width), yCenter),
+                        center = Offset(activeWidth, yCenter),
                     )
                 }
             }

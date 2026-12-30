@@ -1,5 +1,5 @@
 <resources>
     <color name="amoled_black">#FF000000</color>
     <color name="accent_red">#FFFF2A3C</color>
-    <color name="launcher_bg">#FF000000</color>
+    <color name="launcher_bg">#FFFF2A3C</color>
 </resources>

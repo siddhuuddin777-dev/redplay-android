@@ -180,6 +180,7 @@ class PlayerActivity : ComponentActivity() {
 
         // Case 1: Launched from Library / Folder with full playlist
         val queueTitles = intent.getStringArrayListExtra(EXTRA_QUEUE_TITLES)
+        val queueDurations = intent.getLongArrayExtra(EXTRA_QUEUE_DURATIONS)
         if (!queueUris.isNullOrEmpty()) {
             val startIndex = intent.getIntExtra(EXTRA_START_INDEX, 0)
             val videos = queueUris.mapIndexed { idx, uriStr ->
@@ -192,7 +193,7 @@ class PlayerActivity : ComponentActivity() {
                     folderName = "Library",
                     bucketId = "queue",
                     folderPath = "",
-                    durationMs = 0L,
+                    durationMs = queueDurations?.getOrNull(idx)?.coerceAtLeast(0L) ?: 0L,
                     sizeBytes = 0L,
                     width = 0,
                     height = 0,
@@ -381,6 +382,7 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         const val EXTRA_QUEUE_URIS = "extra_queue_uris"
         const val EXTRA_QUEUE_TITLES = "extra_queue_titles"
+        const val EXTRA_QUEUE_DURATIONS = "extra_queue_durations"
         const val EXTRA_START_INDEX = "extra_start_index"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_VAULTED = "extra_vaulted"
@@ -394,6 +396,7 @@ class PlayerActivity : ComponentActivity() {
         ): Intent = Intent(context, PlayerActivity::class.java).apply {
             putStringArrayListExtra(EXTRA_QUEUE_URIS, ArrayList(videos.map { it.contentUri }))
             putStringArrayListExtra(EXTRA_QUEUE_TITLES, ArrayList(videos.map { it.fileName }))
+            putExtra(EXTRA_QUEUE_DURATIONS, videos.map { it.durationMs.coerceAtLeast(0L) }.toLongArray())
             putExtra(EXTRA_START_INDEX, startIndex)
             putExtra(EXTRA_VAULTED, vaulted)
         }

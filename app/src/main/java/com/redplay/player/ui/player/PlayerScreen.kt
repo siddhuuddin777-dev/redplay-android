@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +113,7 @@ fun PlayerScreen(
     val settings by settingsRepository.settingsFlow.collectAsState(initial = PlayerSettings())
     val isPlaying by engine.isPlaying.collectAsState()
     val isBuffering by engine.isBuffering.collectAsState()
+    val isUserSeeking by engine.isUserSeeking.collectAsState()
     val positionMs by engine.positionMs.collectAsState()
     val bufferedMs by engine.bufferedPositionMs.collectAsState()
     val durationMs by engine.durationMs.collectAsState()
@@ -153,8 +155,15 @@ fun PlayerScreen(
     var showStreamDialog by remember { mutableStateOf(false) }
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var containerWidthPx by remember { mutableFloatStateOf(1f) }
     var containerHeightPx by remember { mutableFloatStateOf(1f) }
+
+    val latestSettings by rememberUpdatedState(settings)
+    val latestIsLocked by rememberUpdatedState(isLocked)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestGetCurrentBrightness by rememberUpdatedState(getCurrentBrightness)
+    val latestOnSetBrightness by rememberUpdatedState(onSetBrightness)
 
     // Pinch-to-zoom & pan state (applied on GPU graphicsLayer only when user zooms/mirrors)
     var pinchScale by remember { mutableFloatStateOf(1f) }
@@ -206,9 +215,9 @@ fun PlayerScreen(
         if (!controlsVisible) quickExpanded = false
     }
 
-    // Auto-hide controls after 4 seconds while playing
-    LaunchedEffect(controlsVisible, isPlaying, activeSheet, isLocked, longPressActive, quickExpanded) {
-        if (controlsVisible && isPlaying && activeSheet == ActivePlayerSheet.NONE && !isLocked && !longPressActive) {
+    // Auto-hide controls after 4.2 seconds while playing (paused during seekbar drag / swipe seek!)
+    LaunchedEffect(controlsVisible, isPlaying, activeSheet, isLocked, longPressActive, quickExpanded, isUserSeeking) {
+        if (controlsVisible && isPlaying && activeSheet == ActivePlayerSheet.NONE && !isLocked && !longPressActive && !isUserSeeking) {
             delay(4_200L)
             controlsVisible = false
         }
@@ -335,6 +344,7 @@ fun PlayerScreen(
                             arLayout.addView(this)
                             player.setVideoTextureView(this)
                         }
+                        textureViewRef = tv
                         tv.rotation = unappliedRotation.toFloat()
                         arLayout.post {
                             val lw = arLayout.width
@@ -355,12 +365,14 @@ fun PlayerScreen(
                     } else if (existingTv != null) {
                         player.clearVideoTextureView(existingTv)
                         arLayout.removeView(existingTv)
+                        textureViewRef = null
                         if (sv != null) {
                             sv.visibility = View.VISIBLE
                             player.setVideoSurfaceView(sv)
                             surfaceViewRef = sv
                         }
                     } else if (sv != null) {
+                        textureViewRef = null
                         surfaceViewRef = sv
                     }
 
@@ -445,7 +457,10 @@ fun PlayerScreen(
 
         DisposableEffect(player) {
             onDispose {
-                surfaceViewRef?.let { player.clearVideoSurfaceView(it) }
+                runCatching {
+                    textureViewRef?.let { player.clearVideoTextureView(it) }
+                    surfaceViewRef?.let { player.clearVideoSurfaceView(it) }
+                }
             }
         }
 
@@ -475,18 +490,18 @@ fun PlayerScreen(
             },
         )
 
-        // Fullscreen unified MX gesture layer
+        // Fullscreen unified MX gesture layer (keyed on Unit so settings updates never cancel active touches)
         if (!isInPipMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isLocked, settings.longPressBehavior, settings.longPressDefaultSpeed, settings.doubleTapSeekSeconds, settings.maxVolumeBoostPercent) {
+                    .pointerInput(Unit) {
                         detectPlayerGestures(
-                            isLocked = { isLocked },
+                            isLocked = { latestIsLocked },
                             onLockedTap = { showUnlockPill = !showUnlockPill },
                             onSingleTap = { controlsVisible = !controlsVisible },
                             onDoubleTapSide = { side ->
-                                val stepSec = settings.doubleTapSeekSeconds
+                                val stepSec = latestSettings.doubleTapSeekSeconds
                                 if (doubleTapSide == side) {
                                     doubleTapAccumSec += stepSec
                                 } else {
@@ -498,7 +513,7 @@ fun PlayerScreen(
                             },
                             onLongPressSpeedStart = {
                                 preLongPressSpeed = engine.playbackSpeed.value
-                                val startSpeed = settings.longPressDefaultSpeed
+                                val startSpeed = latestSettings.longPressDefaultSpeed
                                 longPressSelectedSpeed = startSpeed
                                 longPressActive = true
                                 engine.setPlaybackSpeed(startSpeed, persist = false)
@@ -510,7 +525,7 @@ fun PlayerScreen(
                             },
                             onLongPressSpeedEnd = { finalSpeed ->
                                 longPressActive = false
-                                if (settings.longPressBehavior == LongPressSpeedBehavior.HOLD_RELEASE) {
+                                if (latestSettings.longPressBehavior == LongPressSpeedBehavior.HOLD_RELEASE) {
                                     engine.setPlaybackSpeed(preLongPressSpeed, persist = false)
                                 } else {
                                     engine.setPlaybackSpeed(finalSpeed, persist = true)
@@ -518,9 +533,12 @@ fun PlayerScreen(
                                 }
                             },
                             onHorizontalSeekStart = {
+                                engine.beginUserSeek()
                                 showSeekHud = true
                                 seekDeltaMs = 0L
-                                engine.positionMs.value
+                                val start = engine.positionMs.value
+                                seekTargetMs = start
+                                start
                             },
                             onHorizontalSeekDelta = { target, delta ->
                                 seekTargetMs = target
@@ -528,29 +546,34 @@ fun PlayerScreen(
                             },
                             onHorizontalSeekEnd = { target ->
                                 showSeekHud = false
-                                engine.seekTo(target, exact = true)
+                                engine.commitUserSeek(target, latestDurationMs)
+                            },
+                            onHorizontalSeekCancel = {
+                                showSeekHud = false
+                                engine.cancelUserSeek()
                             },
                             onBrightnessStart = {
-                                val current = getCurrentBrightness()
+                                val current = latestGetCurrentBrightness()
                                 brightnessPercent = (current * 100f).toInt().coerceIn(1, 100)
                                 showBrightnessHud = true
                                 current
                             },
                             onBrightnessChange = { level ->
-                                onSetBrightness(level)
+                                latestOnSetBrightness(level)
                                 brightnessPercent = (level * 100f).toInt().coerceIn(1, 100)
                             },
                             onBrightnessEnd = { showBrightnessHud = false },
                             onVolumeStart = {
+                                val maxFrac = latestSettings.maxVolumeBoostPercent / 100f
                                 val sysFrac = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxSystemVol
                                 val boostFrac = engine.audioEnhancer.boostPercent.value / 100f
-                                val combined = (sysFrac + boostFrac).coerceIn(0f, settings.maxVolumeBoostPercent / 100f)
+                                val combined = (sysFrac + boostFrac).coerceIn(0f, maxFrac)
                                 volumePercent = (combined * 100f).toInt()
                                 showVolumeHud = true
                                 combined
                             },
                             onVolumeChange = { frac ->
-                                val maxFrac = settings.maxVolumeBoostPercent / 100f
+                                val maxFrac = latestSettings.maxVolumeBoostPercent / 100f
                                 val clamped = frac.coerceIn(0f, maxFrac)
                                 val sysTarget = (clamped.coerceAtMost(1f) * maxSystemVol).toInt()
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, 0)
@@ -573,8 +596,8 @@ fun PlayerScreen(
                                     )
                                 }
                             },
-                            getDurationMs = { engine.durationMs.value },
-                            getMaxVolumeFrac = { settings.maxVolumeBoostPercent / 100f },
+                            getDurationMs = { maxOf(engine.durationMs.value, latestDurationMs) },
+                            getMaxVolumeFrac = { latestSettings.maxVolumeBoostPercent / 100f },
                             haptic = haptic,
                         )
                     },
@@ -641,8 +664,15 @@ fun PlayerScreen(
                         onOpenEqualizer = { activeSheet = ActivePlayerSheet.EQUALIZER },
                         onOpenSpeed = { activeSheet = ActivePlayerSheet.SPEED },
                         onTakeScreenshot = {
+                            val tv = textureViewRef
                             val sv = surfaceViewRef
-                            if (sv != null) {
+                            if (tv != null && useTextureForRotation) {
+                                scope.launch {
+                                    ScreenshotHelper.captureAndSaveTexture(context, tv, title)
+                                        .onSuccess { path -> engine.showToast("Saved: $path") }
+                                        .onFailure { err -> engine.showToast("Screenshot failed: ${err.message}") }
+                                }
+                            } else if (sv != null) {
                                 scope.launch {
                                     ScreenshotHelper.captureAndSave(context, sv, title)
                                         .onSuccess { path -> engine.showToast("Saved: $path") }
@@ -680,7 +710,10 @@ fun PlayerScreen(
                     isPlaying = isPlaying,
                     hasPrevious = hasPrev,
                     hasNext = hasNext,
-                    onSeek = { pos, exact -> engine.seekTo(pos, exact) },
+                    onSeekStart = { engine.beginUserSeek() },
+                    onSeekPreview = { engine.previewUserSeek(it) },
+                    onSeekFinished = { engine.commitUserSeek(it, durationMs) },
+                    onSeekCancel = { engine.cancelUserSeek() },
                     onLock = {
                         isLocked = true
                         controlsVisible = false

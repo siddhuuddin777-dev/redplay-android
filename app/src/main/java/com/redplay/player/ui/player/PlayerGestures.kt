@@ -25,11 +25,11 @@ private enum class GestureKind {
 
 /**
  * Unified MX-Player gesture handler:
- * - Two-finger pinch-to-zoom & pan.
+ * - Two-finger pinch-to-zoom & pan (cancels pending swipe-seek without jumping to 0).
  * - Single-finger long-press (320ms) → variable speed switcher (`0.5x` .. `3.0x`) with horizontal drag stepping.
  * - Left-half vertical swipe → Brightness (0–100%).
  * - Right-half vertical swipe → Volume (0–200% with LoudnessEnhancer boost).
- * - Horizontal swipe → Frame-accurate seek preview.
+ * - Horizontal swipe → Frame-accurate seek preview (never commits `0L` if duration is unknown or unmoved).
  * - Single-tap / Double-tap (left/right ±10s seek with accumulation).
  */
 suspend fun PointerInputScope.detectPlayerGestures(
@@ -43,6 +43,7 @@ suspend fun PointerInputScope.detectPlayerGestures(
     onHorizontalSeekStart: () -> Long, // returns current positionMs
     onHorizontalSeekDelta: (targetMs: Long, deltaMs: Long) -> Unit,
     onHorizontalSeekEnd: (targetMs: Long) -> Unit,
+    onHorizontalSeekCancel: () -> Unit,
     onBrightnessStart: () -> Float, // 0f..1f
     onBrightnessChange: (Float) -> Unit,
     onBrightnessEnd: () -> Unit,
@@ -62,8 +63,9 @@ suspend fun PointerInputScope.detectPlayerGestures(
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+
         if (isLocked()) {
-            // Wait for release and just show unlock pill
             var moved = false
             do {
                 val ev = awaitPointerEvent()
@@ -83,10 +85,9 @@ suspend fun PointerInputScope.detectPlayerGestures(
 
         var seekStartMs = 0L
         var seekTargetMs = 0L
+        var seekDidMove = false
         var startBrightness = 0.5f
         var startVolumeFrac = 0.5f
-        var totalDragX = 0f
-        var totalDragY = 0f
         var speedStartIndex = SpeedSteps.ALL.indexOf(2.0f).coerceAtLeast(0)
         var currentStepIndex = speedStartIndex
         val stepWidthPx = (width * 0.085f).coerceAtLeast(60f)
@@ -95,6 +96,9 @@ suspend fun PointerInputScope.detectPlayerGestures(
         val phase1Result = withTimeoutOrNull(longPressMs) {
             while (true) {
                 val event = awaitPointerEvent()
+                if (event.changes.any { it.isConsumed }) {
+                    return@withTimeoutOrNull "consumed"
+                }
                 val pressed = event.changes.filter { it.pressed }
                 if (pressed.size >= 2) {
                     kind = GestureKind.PINCH_ZOOM
@@ -107,20 +111,20 @@ suspend fun PointerInputScope.detectPlayerGestures(
                 val delta = change.position - startPos
                 if (abs(delta.x) > touchSlop || abs(delta.y) > touchSlop) {
                     kind = if (abs(delta.x) > abs(delta.y) * 1.15f) {
-                        GestureKind.HORIZONTAL_SEEK
+                        if (getDurationMs() > 0L) GestureKind.HORIZONTAL_SEEK else return@withTimeoutOrNull "consumed"
                     } else if (startXFraction < 0.5f) {
                         GestureKind.VERTICAL_BRIGHTNESS
                     } else {
                         GestureKind.VERTICAL_VOLUME
                     }
-                    totalDragX = delta.x
-                    totalDragY = delta.y
                     return@withTimeoutOrNull "drag"
                 }
             }
         }
 
         when (phase1Result) {
+            "consumed" -> return@awaitEachGesture
+
             "up" -> {
                 val now = System.currentTimeMillis()
                 val side = when {
@@ -140,7 +144,6 @@ suspend fun PointerInputScope.detectPlayerGestures(
             }
 
             null -> {
-                // Held down past longPressMs without moving -> Long-Press Variable Speed!
                 kind = GestureKind.LONG_PRESS_SPEED
                 val initialSpeed = onLongPressSpeedStart()
                 speedStartIndex = SpeedSteps.ALL.indexOfFirst { abs(it - initialSpeed) < 0.05f }
@@ -171,14 +174,12 @@ suspend fun PointerInputScope.detectPlayerGestures(
             if (pressed.isEmpty()) break
 
             if (pressed.size >= 2 && kind != GestureKind.PINCH_ZOOM) {
-                if (kind == GestureKind.LONG_PRESS_SPEED) {
-                    onLongPressSpeedEnd(SpeedSteps.ALL[currentStepIndex])
-                } else if (kind == GestureKind.HORIZONTAL_SEEK) {
-                    onHorizontalSeekEnd(seekTargetMs)
-                } else if (kind == GestureKind.VERTICAL_BRIGHTNESS) {
-                    onBrightnessEnd()
-                } else if (kind == GestureKind.VERTICAL_VOLUME) {
-                    onVolumeEnd()
+                when (kind) {
+                    GestureKind.LONG_PRESS_SPEED -> onLongPressSpeedEnd(SpeedSteps.ALL[currentStepIndex])
+                    GestureKind.HORIZONTAL_SEEK -> onHorizontalSeekCancel()
+                    GestureKind.VERTICAL_BRIGHTNESS -> onBrightnessEnd()
+                    GestureKind.VERTICAL_VOLUME -> onVolumeEnd()
+                    else -> Unit
                 }
                 kind = GestureKind.PINCH_ZOOM
             }
@@ -212,13 +213,12 @@ suspend fun PointerInputScope.detectPlayerGestures(
                 GestureKind.HORIZONTAL_SEEK -> {
                     val change = pressed.first()
                     val deltaX = change.position.x - startPos.x
-                    totalDragX = deltaX
                     val duration = getDurationMs()
                     if (duration > 0L) {
-                        // Full screen width swipe maps smoothly to 90s (or full duration if shorter)
                         val spanMs = minOf(maxOf(duration, 10_000L), 120_000L).toFloat()
                         val deltaMs = ((deltaX / width) * spanMs).toLong()
                         seekTargetMs = (seekStartMs + deltaMs).coerceIn(0L, duration)
+                        seekDidMove = true
                         onHorizontalSeekDelta(seekTargetMs, seekTargetMs - seekStartMs)
                     }
                     change.consume()
@@ -248,7 +248,13 @@ suspend fun PointerInputScope.detectPlayerGestures(
         // Phase 3: Finalize active gesture cleanly.
         when (kind) {
             GestureKind.LONG_PRESS_SPEED -> onLongPressSpeedEnd(SpeedSteps.ALL[currentStepIndex])
-            GestureKind.HORIZONTAL_SEEK -> onHorizontalSeekEnd(seekTargetMs)
+            GestureKind.HORIZONTAL_SEEK -> {
+                if (seekDidMove && getDurationMs() > 0L) {
+                    onHorizontalSeekEnd(seekTargetMs)
+                } else {
+                    onHorizontalSeekCancel()
+                }
+            }
             GestureKind.VERTICAL_BRIGHTNESS -> onBrightnessEnd()
             GestureKind.VERTICAL_VOLUME -> onVolumeEnd()
             else -> Unit
